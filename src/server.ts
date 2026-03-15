@@ -617,7 +617,7 @@ export default class JamRoom implements Party.Server {
       // Step 2: Create composition plan (free, no credits)
       console.log("Creating ElevenLabs composition plan...");
       const planRes = await fetch(
-        "https://api.elevenlabs.io/v1/music/composition-plan",
+        "https://api.elevenlabs.io/v1/music/plan",
         {
           method: "POST",
           headers: {
@@ -627,6 +627,7 @@ export default class JamRoom implements Party.Server {
           body: JSON.stringify({
             prompt: musicPrompt,
             music_length_ms: 60000,
+            model_id: "music_v1",
           }),
         },
       );
@@ -647,7 +648,7 @@ export default class JamRoom implements Party.Server {
       // Step 3: Generate music from composition plan
       console.log("Generating music from composition plan...");
       const musicRes = await fetch(
-        "https://api.elevenlabs.io/v1/music/compose",
+        "https://api.elevenlabs.io/v1/music/detailed",
         {
           method: "POST",
           headers: {
@@ -656,6 +657,7 @@ export default class JamRoom implements Party.Server {
           },
           body: JSON.stringify({
             composition_plan: compositionPlan,
+            model_id: "music_v1",
           }),
         },
       );
@@ -847,8 +849,8 @@ export default class JamRoom implements Party.Server {
   // =============================================
   async generateMCAudio(eventDescription: string, priority: "low" | "normal" | "high" = "normal") {
     const now = Date.now();
-    if (priority === "low" && now - this.lastMCTime < 8000) return;
-    if (priority === "normal" && now - this.lastMCTime < 4000) return;
+    if (priority === "low" && now - this.lastMCTime < 5000) return;
+    if (priority === "normal" && now - this.lastMCTime < 3000) return;
     this.lastMCTime = now;
 
     const openaiKey = this.room.env?.OPENAI_API_KEY as string | undefined;
@@ -1111,17 +1113,29 @@ Event: ${eventDescription}`;
       this.generateAiNotes();
     }, intervalMs);
 
-    // Every 32 bars, MC drops a contextual hype line
+    // Every 16 bars, MC drops a contextual hype line
     this.mcHypeInterval = setInterval(() => {
       if (!this.state.isPlaying) return;
       const playerCount = Object.keys(this.state.players).length;
+      const players = Object.values(this.state.players);
+      const randomPlayer = players.length > 0 ? players[Math.floor(Math.random() * players.length)] : null;
       const lines = [
         `The ${this.state.genre} jam is deep in the groove right now`,
         `${playerCount} musicians making magic at ${this.state.bpm} BPM`,
         `This ${this.state.genre} session is heating up`,
+        `Listen to that ${this.state.genre} pocket, the rhythm is LOCKED`,
+        `We got ${playerCount} players and they are NOT holding back`,
+        `The vibe in this ${this.state.genre} session is unmatched right now`,
+        ...(randomPlayer ? [
+          `Shoutout to ${randomPlayer.name} on the ${randomPlayer.instrument}, absolutely cooking`,
+          `${randomPlayer.name} is holding it DOWN on that ${randomPlayer.instrument}`,
+        ] : []),
+        `${this.state.bpm} BPM and nobody is slowing down`,
+        `This is what ${this.state.genre} is supposed to sound like`,
+        `Y'all are making something special right now, I can feel it`,
       ];
       this.generateMCAudio(lines[Math.floor(Math.random() * lines.length)], "low");
-    }, msPerBar * 32);
+    }, msPerBar * 16);
   }
 
   // =============================================
@@ -1140,7 +1154,7 @@ Event: ${eventDescription}`;
           })
         );
 
-        if (this.clapAccumulator >= 10) {
+        if (this.clapAccumulator >= 5) {
           this.generateMCAudio(
             `The audience just dropped ${this.clapAccumulator} claps, energy is at ${this.energyLevel}`,
             "low"

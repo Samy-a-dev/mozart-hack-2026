@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "partykit dev --live",
-    "deploy": "partykit deploy"
+    "build": "esbuild src/client.tsx --bundle --outfile=public/dist/client.js --sourcemap --loader:.tsx=tsx --loader:.ts=ts --loader:.css=css --define:process.env.NODE_ENV=\\\"production\\\" --define:PARTYKIT_HOST=\\\"band.samy-a-dev.partykit.dev\\\" --target=es2020",
+    "deploy": "npm run build && partykit deploy --serve public"
   },
   "dependencies": {
     "@tonejs/midi": "^2.0.28",
