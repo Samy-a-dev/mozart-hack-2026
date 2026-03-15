@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useCallback, useMemo } from "react";
 import type { GenreConfig } from "../audio/genres";
 import type { InstrumentType } from "../types";
 
@@ -114,7 +114,7 @@ export function AudienceView({
   }, [send, spawnParticles]);
 
   // Build lane data
-  const laneArray = (() => {
+  const laneArray = useMemo(() => {
     const lanes = new Map<string, { instrument: string; playerName: string; color: string }>();
     Object.entries(players).forEach(([, player]) => {
       if (!lanes.has(player.instrument)) {
@@ -129,7 +129,18 @@ export function AudienceView({
       lanes.set("ai", { instrument: "ai", playerName: "DJ Neural", color: INSTRUMENT_COLORS.ai });
     }
     return Array.from(lanes.values());
-  })();
+  }, [players]);
+
+  const aiActivity = useMemo(() => {
+    const now = Date.now();
+    const recentAiNotes = recentNotes.filter(
+      (n) => n.playerId === "ai" && now - n.time < 8000
+    );
+    const isActive = recentAiNotes.length > 0;
+    const density = recentAiNotes.length;
+    const status = !isActive ? "listening" : density > 6 ? "locked in" : density > 3 ? "jamming" : "vibing";
+    return { isActive, status };
+  }, [recentNotes]);
 
   // Note visualization canvas (reused from Mixer)
   useEffect(() => {
@@ -146,7 +157,7 @@ export function AudienceView({
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       const now = Date.now();
-      const windowMs = 4000;
+      const windowMs = 12000;
 
       ctx.clearRect(0, 0, w, h);
       const laneHeight = h / Math.max(laneArray.length, 1);
@@ -162,21 +173,38 @@ export function AudienceView({
         ctx.lineTo(w, y + laneHeight);
         ctx.stroke();
 
+        const leftEdge = now - windowMs;
         const instrumentNotes = notesRef.current.filter(
-          (n) => n.instrument === lane.instrument && now - n.time < windowMs
+          (n) => n.instrument === lane.instrument && n.time >= leftEdge
         );
 
         instrumentNotes.forEach((note) => {
+          const x = w - ((now - note.time) / windowMs) * w;
+          const midi = Number(note.note);
+          let noteY: number;
+          if (isNaN(midi)) {
+            noteY = y + laneHeight * 0.5;
+          } else {
+            const frac = Math.max(0, Math.min(1, (midi - 48) / 24));
+            noteY = y + laneHeight * 0.9 - frac * laneHeight * 0.8;
+          }
           const age = now - note.time;
-          const x = w - (age / windowMs) * w;
-          const noteY = y + laneHeight * 0.2 + Math.random() * laneHeight * 0.6;
-          const size = 8 + Math.random() * 8;
-          const alpha = 1 - age / windowMs;
+          const isRecent = age < 300;
 
-          ctx.fillStyle = lane.color + Math.round(alpha * 255).toString(16).padStart(2, "0");
+          ctx.fillStyle = lane.color;
+          ctx.globalAlpha = isRecent ? 1.0 : 0.85;
           ctx.beginPath();
-          ctx.roundRect(x - size / 2, noteY - size / 4, size, size / 2, 3);
+          ctx.roundRect(x - 6, noteY - 4, 12, 8, 3);
           ctx.fill();
+
+          if (isRecent) {
+            ctx.shadowColor = lane.color;
+            ctx.shadowBlur = 8;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+          }
+
+          ctx.globalAlpha = 1;
         });
       });
 
@@ -247,10 +275,15 @@ export function AudienceView({
           {laneArray.map((lane) => (
             <div
               key={lane.instrument}
-              className={`lane-label ${lane.instrument === "ai" ? "ai-lane" : ""}`}
+              className={`lane-label ${lane.instrument === "ai" ? "ai-lane" : ""} ${lane.instrument === "ai" && aiActivity.isActive ? "ai-active" : ""}`}
               style={{ borderLeftColor: lane.color }}
             >
               <span className="lane-name">{lane.playerName}</span>
+              {lane.instrument === "ai" && (
+                <span className={`ai-status ${aiActivity.isActive ? "active" : "idle"}`}>
+                  {aiActivity.status}
+                </span>
+              )}
             </div>
           ))}
         </div>

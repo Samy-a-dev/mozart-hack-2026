@@ -175,6 +175,45 @@ button:focus:not(:focus-visible) {
   flex-shrink: 0;
 }
 
+.metronome-btn {
+  padding: 0.25rem 0.6rem;
+  border: 1.5px solid #555;
+  border-radius: 8px;
+  background: transparent;
+  color: #aaa;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: all 0.15s;
+  min-width: 48px;
+  text-align: center;
+}
+
+.metronome-btn.active {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.metronome-dots {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  align-items: center;
+}
+
+.met-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #444;
+  transition: background 0.05s, transform 0.05s;
+}
+
+.met-dot.on {
+  transform: scale(1.3);
+}
+
 .player-count-badge {
   margin-left: auto;
   padding: 0.2rem 0.6rem;
@@ -751,6 +790,184 @@ button:focus:not(:focus-visible) {
   transform: scale(0.95);
 }
 
+/* ============ SYSTEM LOG ============ */
+.waiting-screen-split {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+}
+
+.waiting-screen-split .waiting-content {
+  flex: 1;
+  max-width: 520px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.waiting-log-panel {
+  width: 380px;
+  flex-shrink: 0;
+  border-left: 1px solid #1a1a2e;
+  display: flex;
+  flex-direction: column;
+  background: #050510;
+}
+
+.system-log {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  font-family: "SF Mono", "Fira Code", "Cascadia Code", "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  line-height: 1.6;
+}
+
+.system-log-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: #0a0a18;
+  border-bottom: 1px solid #1a1a2e;
+  flex-shrink: 0;
+}
+
+.system-log-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #333;
+}
+
+.system-log-dot-active {
+  background: #4CAF50;
+  box-shadow: 0 0 6px rgba(76, 175, 80, 0.5);
+  animation: logDotPulse 2s ease-in-out infinite;
+}
+
+@keyframes logDotPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+.system-log-title {
+  font-weight: 700;
+  font-size: 0.7rem;
+  letter-spacing: 0.15em;
+  color: #666;
+  text-transform: uppercase;
+}
+
+.system-log-count {
+  margin-left: auto;
+  font-size: 0.65rem;
+  color: #444;
+}
+
+.system-log-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.5rem 0;
+  scrollbar-width: thin;
+  scrollbar-color: #222 transparent;
+}
+
+.system-log-body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.system-log-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.system-log-body::-webkit-scrollbar-thumb {
+  background: #222;
+  border-radius: 2px;
+}
+
+.log-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  padding: 0.15rem 1rem;
+  animation: logFadeIn 0.3s ease-out both;
+  transition: background 0.15s;
+}
+
+.log-entry:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+@keyframes logFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.log-time {
+  color: #333;
+  flex-shrink: 0;
+  font-size: 0.65rem;
+}
+
+.log-status-icon {
+  flex-shrink: 0;
+  width: 10px;
+  text-align: center;
+  font-size: 0.7rem;
+}
+
+.log-entry-loading .log-status-icon {
+  animation: logSpin 1s linear infinite;
+}
+
+@keyframes logSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.log-category {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-size: 0.65rem;
+}
+
+.log-message {
+  color: #999;
+  word-break: break-word;
+}
+
+.log-entry-success .log-message {
+  color: #aaa;
+}
+
+.log-entry-error .log-message {
+  color: #F09595;
+}
+
+.log-entry-loading .log-message {
+  color: #888;
+}
+
+/* On small screens, stack vertically */
+@media (max-width: 900px) {
+  .waiting-screen-split {
+    flex-direction: column;
+  }
+
+  .waiting-log-panel {
+    width: 100%;
+    height: 200px;
+    border-left: none;
+    border-top: 1px solid #1a1a2e;
+  }
+}
+
 /* ============ HOST PLAY (Split View) ============ */
 .host-play-screen {
   display: flex;
@@ -859,11 +1076,52 @@ button:focus:not(:focus-visible) {
 
 .lane-label.ai-lane {
   animation: aiGlow 2s ease-in-out infinite;
+  flex-wrap: wrap;
+}
+
+.lane-label.ai-lane.ai-active {
+  animation: aiGlowActive 1s ease-in-out infinite;
 }
 
 @keyframes aiGlow {
   0%, 100% { background: rgba(212, 165, 255, 0.05); }
   50% { background: rgba(212, 165, 255, 0.12); }
+}
+
+@keyframes aiGlowActive {
+  0%, 100% { background: rgba(212, 165, 255, 0.1); }
+  50% { background: rgba(212, 165, 255, 0.25); }
+}
+
+.ai-status {
+  display: block;
+  width: 100%;
+  font-size: 0.65rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(212, 165, 255, 0.5);
+  margin-top: -2px;
+}
+
+.ai-status.active {
+  color: rgba(212, 165, 255, 0.9);
+}
+
+.ai-status.active::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #D4A5FF;
+  margin-right: 4px;
+  animation: aiPulse 1s ease-in-out infinite;
+}
+
+@keyframes aiPulse {
+  0%, 100% { opacity: 0.4; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.2); }
 }
 
 .lane-icon {
@@ -898,6 +1156,12 @@ button:focus:not(:focus-visible) {
 
 .genre-mini-btn.active {
   color: #fff;
+}
+
+.genre-mini-btn.locked {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 /* ============ SCORE SCREEN ============ */
@@ -1657,6 +1921,7 @@ button:focus:not(:focus-visible) {
 
 .audience-viz {
   flex: 1;
+  display: flex;
   position: relative;
   overflow: hidden;
 }

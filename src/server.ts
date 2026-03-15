@@ -59,14 +59,19 @@ Return ONLY valid JSON:
 }
 Only include instruments you can hear. spokenFeedback = 2-3 entertaining sentences.`;
 
-const AI_BANDMATE_PROMPT = `You are an AI bandmate in a live jam session.
-Suggest what to play next to complement the human players.
-Fill gaps: if no bass, play bass. If everything is covered, add tasteful fills.
-Match the energy. Never overpower humans.
+const AI_BANDMATE_PROMPT = `You are an AI bandmate in a live jam session. You LISTEN to what players are doing and REACT.
+
+Rules:
+- Fill gaps: pick an instrument nobody is playing. If all covered, add tasteful fills on synth.
+- MATCH the energy: if players are going hard (high velocity/density), go hard. If sparse/chill, stay minimal.
+- When one player is soloing (high activity, others quiet), BACK OFF — play sparse support.
+- When everyone is going full force, lock in with the groove — complement, don't clash.
+- Never overpower humans. You're the sidekick, not the star.
+- Use the "instrument" field to specify what you play (drums, bass, synth, guitar).
 
 Return ONLY valid JSON:
 {
-  "instrument": "synth",
+  "instrument": "bass",
   "notes": [
     {"note": 60, "startBeat": 0, "duration": 0.5, "velocity": 80},
     {"note": 64, "startBeat": 1, "duration": 0.5, "velocity": 70}
@@ -118,6 +123,9 @@ export default class JamRoom implements Party.Server {
   energyLevel: number = 30;
   lastMCTime: number = 0;
   mcHypeInterval: ReturnType<typeof setInterval> | null = null;
+
+  // Player activity tracking
+  playerActivity: Record<string, { noteCount: number; recentNotes: number; velocitySum: number; recentVelocitySum: number; lastNoteTime: number }> = {};
 
   // Audience state
   audienceConnections: Set<string> = new Set();
@@ -177,6 +185,18 @@ export default class JamRoom implements Party.Server {
         ...this.state,
       })
     );
+
+    // Send system status so clients know which APIs are configured
+    conn.send(
+      JSON.stringify({
+        type: "system_status",
+        openai: !!(this.room.env?.OPENAI_API_KEY),
+        elevenlabs: !!(this.room.env?.ELEVENLABS_API_KEY),
+        brev: !!(this.room.env?.BREV_AI_ENDPOINT),
+        partykit: true,
+      })
+    );
+
     console.log(`Player ${conn.id} connected to room ${this.room.id}`);
   }
 
@@ -208,6 +228,18 @@ export default class JamRoom implements Party.Server {
             timestamp: this.quantise(event.timestamp || Date.now()),
           };
           this.room.broadcast(JSON.stringify(quantisedEvent), [sender.id]);
+          // Track player activity for AI bandmate awareness
+          if (event.type === "note_on") {
+            if (!this.playerActivity[sender.id]) {
+              this.playerActivity[sender.id] = { noteCount: 0, recentNotes: 0, velocitySum: 0, recentVelocitySum: 0, lastNoteTime: 0 };
+            }
+            const pa = this.playerActivity[sender.id];
+            pa.noteCount++;
+            pa.recentNotes++;
+            pa.velocitySum += (event.velocity || 80);
+            pa.recentVelocitySum += (event.velocity || 80);
+            pa.lastNoteTime = Date.now();
+          }
           break;
         }
 
@@ -220,6 +252,14 @@ export default class JamRoom implements Party.Server {
         }
 
         case "genre_change": {
+          // Block genre changes during active jam
+          if (this.state.isPlaying) {
+            sender.send(JSON.stringify({
+              type: "genre_locked",
+              message: "Genre is locked during a jam session",
+            }));
+            break;
+          }
           const prevGenre = this.state.genre;
           this.state.genre = event.genre;
           this.state.bpm = event.bpm;
@@ -327,6 +367,7 @@ export default class JamRoom implements Party.Server {
     // Handle player disconnect
     const player = this.state.players[conn.id];
     delete this.state.players[conn.id];
+    delete this.playerActivity[conn.id];
     this.room.broadcast(
       JSON.stringify({
         type: "player_leave",
@@ -1106,7 +1147,7 @@ Event: ${eventDescription}`;
 
     // Every 8 bars, generate AI notes
     const msPerBar = (60000 / this.state.bpm) * 4;
-    const intervalMs = msPerBar * 8; // every 8 bars
+    const intervalMs = msPerBar * 4; // every 4 bars — react faster
 
     this.aiInterval = setInterval(() => {
       if (!this.state.isPlaying || !this.state.aiEnabled) return;
@@ -1171,13 +1212,64 @@ Event: ${eventDescription}`;
     }, 500);
   }
 
-  async generateAiNotes() {
-    const activeInstruments = Object.values(this.state.players).map(
-      (p) => p.instrument
-    );
+  // Build a snapshot of what players are doing right now
+  getPlayerSnapshot() {
+    const now = Date.now();
+    const players = Object.entries(this.state.players).map(([id, p]) => {
+      const activity = this.playerActivity[id];
+      const recentNotes = activity?.recentNotes || 0;
+      const avgVelocity = activity && activity.recentNotes > 0
+        ? Math.round(activity.recentVelocitySum / activity.recentNotes)
+        : 0;
+      const isActive = activity ? (now - activity.lastNoteTime) < 8000 : false;
+      return { name: p.name, instrument: p.instrument, recentNotes, avgVelocity, isActive };
+    });
 
+    const activePlayers = players.filter(p => p.isActive);
+    const totalNotes = activePlayers.reduce((sum, p) => sum + p.recentNotes, 0);
+    const avgVelocity = activePlayers.length > 0
+      ? Math.round(activePlayers.reduce((sum, p) => sum + p.avgVelocity, 0) / activePlayers.length)
+      : 60;
+    const activeInstruments = activePlayers.map(p => p.instrument);
+    const missing = ["drums", "bass", "synth", "guitar"].filter(i => !activeInstruments.includes(i));
+
+    // Detect musical dynamics
+    const isSolo = activePlayers.length === 1 && players.length > 1;
+    const isFullBand = activePlayers.length === players.length && players.length > 1;
+    const energy = totalNotes > 20 ? "high" : totalNotes > 8 ? "medium" : "low";
+
+    // Reset recent counters for next window
+    for (const id of Object.keys(this.playerActivity)) {
+      this.playerActivity[id].recentNotes = 0;
+      this.playerActivity[id].recentVelocitySum = 0;
+    }
+
+    return { players, activePlayers, activeInstruments, missing, totalNotes, avgVelocity, isSolo, isFullBand, energy };
+  }
+
+  async generateAiNotes() {
+    const snapshot = this.getPlayerSnapshot();
     const brevEndpoint = this.room.env?.BREV_AI_ENDPOINT as string | undefined;
     const openaiKey = this.room.env?.OPENAI_API_KEY as string | undefined;
+
+    // Build context string describing what's happening
+    const playerLines = snapshot.players.map(p =>
+      p.isActive
+        ? `${p.name} on ${p.instrument}: ${p.recentNotes} notes, avg velocity ${p.avgVelocity}`
+        : `${p.name} on ${p.instrument}: quiet`
+    ).join(". ");
+
+    const dynamicsInfo = [
+      snapshot.isSolo ? `SOLO: only ${snapshot.activePlayers[0]?.name} is playing — back off, play sparse support` : null,
+      snapshot.isFullBand ? `FULL BAND: everyone is locked in — complement the groove` : null,
+      `Energy: ${snapshot.energy} (${snapshot.totalNotes} notes this window, avg velocity ${snapshot.avgVelocity})`,
+    ].filter(Boolean).join(". ");
+
+    const contextPrompt = `Genre: ${this.state.genre}, ${this.state.bpm} BPM, key ${this.state.key} ${this.state.scale}.
+Players: ${playerLines || "nobody playing yet"}.
+${dynamicsInfo}
+Missing instruments: ${snapshot.missing.join(", ") || "none — add tasteful fills"}.
+Suggest 4 bars. Use MIDI note numbers in range 48-72. Match the energy level.`;
 
     let aiResponse: any;
 
@@ -1192,7 +1284,8 @@ Event: ${eventDescription}`;
             bpm: this.state.bpm,
             key: this.state.key,
             scale: this.state.scale,
-            active_instruments: activeInstruments,
+            active_instruments: snapshot.activeInstruments,
+            player_context: contextPrompt,
           }),
         });
         if (res.ok) {
@@ -1209,9 +1302,6 @@ Event: ${eventDescription}`;
     // Fall back to OpenAI direct
     if (!aiResponse && openaiKey) {
       try {
-        const missing = ["drums", "bass", "synth", "guitar"].filter(
-          (i) => !activeInstruments.includes(i)
-        );
         const res = await fetch("https://api.openai.com/v1/chat/completions", {
           method: "POST",
           headers: {
@@ -1222,10 +1312,7 @@ Event: ${eventDescription}`;
             model: "gpt-4o-mini",
             messages: [
               { role: "system", content: AI_BANDMATE_PROMPT },
-              {
-                role: "user",
-                content: `Genre: ${this.state.genre}, ${this.state.bpm} BPM, key ${this.state.key} ${this.state.scale}. Active: ${activeInstruments.join(", ")}. Missing: ${missing.join(", ") || "none"}. Suggest 4 bars. Use MIDI note numbers in range 48-72.`,
-              },
+              { role: "user", content: contextPrompt },
             ],
             response_format: { type: "json_object" },
             max_tokens: 400,
@@ -1241,13 +1328,14 @@ Event: ${eventDescription}`;
       }
     }
 
-    // Fall back to simple pattern
+    // Fall back to smart pattern
     if (!aiResponse) {
-      aiResponse = this.generateSimpleAiPattern();
+      aiResponse = this.generateSmartPattern(snapshot);
     }
 
-    // Broadcast AI notes
+    // Broadcast AI notes — keep instrument:"ai" for UI lane, soundAs for audio
     if (aiResponse?.notes) {
+      const soundAs = aiResponse.instrument || "synth";
       const msPerBeat = 60000 / this.state.bpm;
       for (const note of aiResponse.notes) {
         setTimeout(() => {
@@ -1255,6 +1343,7 @@ Event: ${eventDescription}`;
             JSON.stringify({
               type: "note_on",
               instrument: "ai",
+              soundAs,
               note: note.note,
               velocity: note.velocity || 75,
               timestamp: Date.now(),
@@ -1266,21 +1355,40 @@ Event: ${eventDescription}`;
     }
   }
 
-  generateSimpleAiPattern() {
+  generateSmartPattern(snapshot: ReturnType<typeof this.getPlayerSnapshot>) {
     const notes = this.state.notes;
     if (notes.length === 0) return { instrument: "synth", notes: [] };
 
+    // Pick instrument: fill the gap
+    const instrument = snapshot.missing.length > 0 ? snapshot.missing[0] : "synth";
+
+    // Match energy: more notes when players are active, sparse when quiet
+    const noteCount = snapshot.energy === "high" ? 8 : snapshot.energy === "medium" ? 4 : 2;
+
+    // Match velocity to players
+    const baseVelocity = snapshot.avgVelocity || 65;
+    const velocityRange = 15;
+
+    // If someone is soloing, play very sparse and quiet
+    const soloMode = snapshot.isSolo;
+
     const pattern = [];
-    for (let bar = 0; bar < 4; bar++) {
+    const count = soloMode ? 1 : noteCount;
+    for (let i = 0; i < count; i++) {
       const noteIdx = Math.floor(Math.random() * Math.min(notes.length, 5));
+      const beat = soloMode
+        ? 8 // one note halfway through for support
+        : Math.floor((i / count) * 16) + Math.floor(Math.random() * 2);
       pattern.push({
         note: notes[noteIdx],
-        startBeat: bar * 4 + Math.floor(Math.random() * 4),
-        duration: 0.5 + Math.random() * 1.5,
-        velocity: 55 + Math.floor(Math.random() * 30),
+        startBeat: beat,
+        duration: 0.5 + Math.random() * 1,
+        velocity: soloMode
+          ? Math.max(40, baseVelocity - 25)
+          : Math.max(40, Math.min(110, baseVelocity - velocityRange + Math.floor(Math.random() * velocityRange * 2))),
       });
     }
-    return { instrument: "synth", notes: pattern };
+    return { instrument, notes: pattern };
   }
 }
 

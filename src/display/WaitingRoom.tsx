@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import QRCode from "qrcode";
 import type { Genre, InstrumentType } from "../types";
 import type { GenreConfig } from "../audio/genres";
+import { SystemLog } from "./SystemLog";
+import type { LogEntry } from "../hooks/useSystemLog";
 
 interface WaitingRoomProps {
   genre: Genre;
@@ -10,6 +12,8 @@ interface WaitingRoomProps {
   players: Record<string, { instrument: InstrumentType; name: string }>;
   connected: boolean;
   onStartJam: (instrument: InstrumentType | null) => void;
+  logs: LogEntry[];
+  addLog: (category: LogEntry["category"], message: string, status?: LogEntry["status"]) => void;
 }
 
 const INSTRUMENTS: { type: InstrumentType; icon: string; color: string }[] = [
@@ -19,7 +23,7 @@ const INSTRUMENTS: { type: InstrumentType; icon: string; color: string }[] = [
   { type: "guitar", icon: "\u{1F3B5}", color: "#C0DD97" },
 ];
 
-export function WaitingRoom({ genre, genreConfig, room, players, connected, onStartJam }: WaitingRoomProps) {
+export function WaitingRoom({ genre, genreConfig, room, players, connected, onStartJam, logs, addLog }: WaitingRoomProps) {
   const [qrUrls, setQrUrls] = useState<Record<string, string>>({});
   const [selectedInstrument, setSelectedInstrument] = useState<InstrumentType | null>(null);
   const playerList = Object.entries(players);
@@ -30,6 +34,7 @@ export function WaitingRoom({ genre, genreConfig, room, players, connected, onSt
   useEffect(() => {
     const base = window.location.origin;
     const generate = async () => {
+      addLog("QR", "Generating instrument QR codes...", "loading");
       const urls: Record<string, string> = {};
       for (const inst of INSTRUMENTS) {
         const url = `${base}?instrument=${inst.type}&room=${encodeURIComponent(room)}`;
@@ -40,12 +45,13 @@ export function WaitingRoom({ genre, genreConfig, room, players, connected, onSt
         });
       }
       setQrUrls(urls);
+      addLog("QR", `Generated 4 instrument QR codes for room ${room}`, "success");
     };
     generate();
-  }, [room]);
+  }, [room, addLog]);
 
   return (
-    <div className="waiting-screen">
+    <div className="waiting-screen waiting-screen-split">
       <div className="waiting-content">
         <h1 className="band-logo waiting-logo">BAND</h1>
 
@@ -146,6 +152,10 @@ export function WaitingRoom({ genre, genreConfig, room, players, connected, onSt
           />
           {connected ? `${playerList.length} player${playerList.length !== 1 ? "s" : ""} connected` : "Connecting..."}
         </div>
+      </div>
+
+      <div className="waiting-log-panel">
+        <SystemLog logs={logs} />
       </div>
     </div>
   );

@@ -29,6 +29,8 @@ interface PlaybackViewProps {
   players: Record<string, { instrument: InstrumentType; name: string }>;
   onJamAgain: () => void;
   onScoreSection?: (startBeat: number, endBeat: number) => void;
+  onRemixRequest?: () => void;
+  remixData?: { status: string } | null;
   send?: (event: any) => void;
 }
 
@@ -61,6 +63,8 @@ export function PlaybackView({
   players,
   onJamAgain,
   onScoreSection,
+  onRemixRequest,
+  remixData,
   send,
 }: PlaybackViewProps) {
   const [pbState, setPbState] = useState<PlaybackState>({
@@ -428,6 +432,15 @@ export function PlaybackView({
             }
           >
             🎯 Score This Section
+          </button>
+        )}
+        {onRemixRequest && (
+          <button
+            className="remix-this-btn"
+            onClick={onRemixRequest}
+            disabled={remixData?.status === "generating"}
+          >
+            {remixData?.status === "generating" ? "🎶 Generating..." : "🎛️ Remix This"}
           </button>
         )}
         <button className="jam-again-btn" onClick={onJamAgain}>

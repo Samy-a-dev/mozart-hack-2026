@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useMemo } from "react";
 import { GENRES } from "../audio/genres";
 import type { GenreConfig } from "../audio/genres";
 import type { Genre, InstrumentType } from "../types";
@@ -15,6 +15,7 @@ interface MixerProps {
   onGenreSelect: (genre: Genre) => void;
   onScoreRequest: () => void;
   audienceState?: { clapBurst: number; totalAudience: number; energyLevel: number } | null;
+  genreLocked?: boolean;
 }
 
 const INSTRUMENT_COLORS: Record<string, string> = {
@@ -66,6 +67,7 @@ export function Mixer({
   onGenreSelect,
   onScoreRequest,
   audienceState,
+  genreLocked,
 }: MixerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const particleCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -136,29 +138,43 @@ export function Mixer({
   }, []);
 
   // Build lane data: one lane per unique instrument type across players + AI
-  const lanes = new Map<string, { instrument: string; playerName: string; color: string }>();
+  const laneArray = useMemo(() => {
+    const lanes = new Map<string, { instrument: string; playerName: string; color: string }>();
 
-  // Add player lanes
-  Object.entries(players).forEach(([id, player]) => {
-    if (!lanes.has(player.instrument)) {
-      lanes.set(player.instrument, {
-        instrument: player.instrument,
-        playerName: player.name,
-        color: INSTRUMENT_COLORS[player.instrument] || "#888",
+    // Add player lanes
+    Object.entries(players).forEach(([id, player]) => {
+      if (!lanes.has(player.instrument)) {
+        lanes.set(player.instrument, {
+          instrument: player.instrument,
+          playerName: player.name,
+          color: INSTRUMENT_COLORS[player.instrument] || "#888",
+        });
+      }
+    });
+
+    // Always show AI lane
+    if (!lanes.has("ai")) {
+      lanes.set("ai", {
+        instrument: "ai",
+        playerName: "DJ Neural",
+        color: INSTRUMENT_COLORS.ai,
       });
     }
-  });
 
-  // Always show AI lane
-  if (!lanes.has("ai")) {
-    lanes.set("ai", {
-      instrument: "ai",
-      playerName: "DJ Neural",
-      color: INSTRUMENT_COLORS.ai,
-    });
-  }
+    return Array.from(lanes.values());
+  }, [players]);
 
-  const laneArray = Array.from(lanes.values());
+  // Detect AI activity: count recent AI notes and check if active
+  const aiActivity = useMemo(() => {
+    const now = Date.now();
+    const recentAiNotes = recentNotes.filter(
+      (n) => n.playerId === "ai" && now - n.time < 8000
+    );
+    const isActive = recentAiNotes.length > 0;
+    const density = recentAiNotes.length;
+    const status = !isActive ? "listening" : density > 6 ? "locked in" : density > 3 ? "jamming" : "vibing";
+    return { isActive, status, density };
+  }, [recentNotes]);
 
   // Canvas animation for persistent piano roll
   useEffect(() => {
@@ -328,13 +344,18 @@ export function Mixer({
           {laneArray.map((lane) => (
             <div
               key={lane.instrument}
-              className={`lane-label ${lane.instrument === "ai" ? "ai-lane" : ""}`}
+              className={`lane-label ${lane.instrument === "ai" ? "ai-lane" : ""} ${lane.instrument === "ai" && aiActivity.isActive ? "ai-active" : ""}`}
               style={{ borderLeftColor: lane.color }}
             >
               <span className="lane-icon">
                 {INSTRUMENT_ICONS[lane.instrument] || "🎵"}
               </span>
               <span className="lane-name">{lane.playerName}</span>
+              {lane.instrument === "ai" && (
+                <span className={`ai-status ${aiActivity.isActive ? "active" : "idle"}`}>
+                  {aiActivity.status}
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -347,11 +368,12 @@ export function Mixer({
         {Object.values(GENRES).map((g) => (
           <button
             key={g.genre}
-            className={`genre-mini-btn ${g.genre === genre.genre ? "active" : ""}`}
+            className={`genre-mini-btn ${g.genre === genre.genre ? "active" : ""} ${genreLocked ? "locked" : ""}`}
             style={{
               backgroundColor: g.genre === genre.genre ? g.color : "transparent",
               borderColor: g.color,
             }}
+            disabled={genreLocked}
             onClick={() => onGenreSelect(g.genre)}
           >
             {g.name}

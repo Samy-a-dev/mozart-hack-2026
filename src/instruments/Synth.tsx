@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { playSynth, stopSynth } from "../audio/engine";
 import { midiToNoteName } from "../audio/genres";
 import type { GenreConfig } from "../audio/genres";
@@ -84,10 +84,18 @@ function snapToScale(midi: number, scaleNotes: number[]): number {
 
 export function Synth({ genre, send, playerId }: SynthProps) {
   const [activeNotes, setActiveNotes] = useState<Set<number>>(new Set());
-  const [filter, setFilter] = useState(80);
-  const [reverb, setReverb] = useState(40);
-  const [attack, setAttack] = useState(10);
-  const [delay, setDelay] = useState(20);
+  const [filter, setFilter] = useState(genre.synthDefaults.filter);
+  const [reverb, setReverb] = useState(genre.synthDefaults.reverb);
+  const [attack, setAttack] = useState(genre.synthDefaults.attack);
+  const [delay, setDelay] = useState(genre.synthDefaults.delay);
+
+  // Reset dials when genre changes
+  useEffect(() => {
+    setFilter(genre.synthDefaults.filter);
+    setReverb(genre.synthDefaults.reverb);
+    setAttack(genre.synthDefaults.attack);
+    setDelay(genre.synthDefaults.delay);
+  }, [genre.genre]);
 
   // P6+P7: Hum recording state
   const [isRecording, setIsRecording] = useState(false);

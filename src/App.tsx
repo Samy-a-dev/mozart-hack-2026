@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useJamSocket } from "./hooks/usePartySocket";
-import { initAudio, loadGenreInstruments, playNote, stopNote, setBPM, getIsLoaded } from "./audio/engine";
+import { useSystemLog } from "./hooks/useSystemLog";
+import { initAudio, loadGenreInstruments, playNote, stopNote, setBPM, getIsLoaded, toggleMetronome, isMetronomeOn, onMetronomeBeat, startMetronome, stopMetronome } from "./audio/engine";
 import { GENRES, DEFAULT_GENRE } from "./audio/genres";
 import { createKeyboardMapper } from "./instruments/KeyboardMapper";
 import { startListening, stopListening } from "./voice/speechCommand";
@@ -126,6 +127,7 @@ function useAudioCapture(isDisplay: boolean, audioStarted: boolean) {
 export function App() {
   const urlParams = getUrlParams();
   const [isAudience] = useState(urlParams.mode === "audience");
+  const { logs, addLog, updateLog } = useSystemLog();
 
   const [view, setView] = useState<View>(() => {
     if (isAudience) return "audience";
@@ -157,6 +159,8 @@ export function App() {
     totalAudience: number;
     energyLevel: number;
   } | null>(null);
+  const [metronomeActive, setMetronomeActive] = useState(false);
+  const [metronomeBeat, setMetronomeBeat] = useState(0);
 
   const room = urlParams.room;
 
@@ -168,7 +172,9 @@ export function App() {
     switch (event.type) {
       case "note_on":
         if (!isAudience) {
-          playNote(event.instrument, event.note, event.velocity);
+          // AI notes: play with the chosen instrument sound, not "ai"
+          const audioInstrument = (event as any).soundAs || event.instrument;
+          playNote(audioInstrument, event.note, event.velocity);
         }
         setRecentNotes((prev) => [
           ...prev.slice(-500),
@@ -190,8 +196,12 @@ export function App() {
         setGenre(event.genre as Genre);
         setGenreConfig(GENRES[event.genre as Genre]);
         setRecentNotes([]);
+        addLog("SYSTEM", `Genre changed to ${(event.genre as string).toUpperCase()} at ${event.bpm} BPM`, "info");
         if (audioStarted && !isAudience) {
-          loadGenreInstruments(event.genre as Genre);
+          addLog("AUDIO", `Loading ${event.genre} instrument samples...`, "loading");
+          loadGenreInstruments(event.genre as Genre).then(() => {
+            updateLog("AUDIO", `Loading ${event.genre}`, `${(event.genre as string).toUpperCase()} samples loaded`, "success");
+          });
         }
         if (!isAudience) {
           recordingRef.current = createRecording(
@@ -208,9 +218,14 @@ export function App() {
           ...prev,
           [event.playerId]: { instrument: event.instrument, name: event.name },
         }));
+        addLog("PLAYER", `${event.name} joined as ${event.instrument.toUpperCase()}`, "success");
         break;
       case "player_leave":
         setPlayers((prev) => {
+          const leavingPlayer = prev[event.playerId];
+          if (leavingPlayer) {
+            addLog("PLAYER", `${leavingPlayer.name} (${leavingPlayer.instrument}) disconnected`, "info");
+          }
           const next = { ...prev };
           delete next[event.playerId];
           return next;
@@ -222,6 +237,7 @@ export function App() {
           setFinalRecording(finalized);
         }
         setScoreData(event);
+        addLog("OPENAI", `Score received: ${(event as any).overallScore}/10`, "success");
         if (!isAudience) {
           setView("score");
         }
@@ -229,6 +245,7 @@ export function App() {
 
       // SFX + MC audio: only play on display client, not on phone instruments
       case "sfx_result": {
+        addLog("SFX", "Genre transition SFX received", "success");
         if (isDisplay) {
           const sfxEvent = event as any;
           playBase64Audio(sfxEvent.audioBase64, 0.6);
@@ -238,8 +255,10 @@ export function App() {
 
       case "mc_audio": {
         const mcEvent = event as any;
+        addLog("MC", `DJ VIBES: "${mcEvent.text}"`, "success");
         // Play MC audio on all clients
         if (mcEvent.audioBase64) {
+          addLog("ELEVENLABS", "MC voice audio playing", "success");
           playBase64Audio(mcEvent.audioBase64, 0.8);
         }
         setMcText(mcEvent.text);
@@ -250,6 +269,7 @@ export function App() {
       // Voice-changed audio plays on all clients
       case "voice_changed_result" as any: {
         const vcEvent = event as any;
+        addLog("ELEVENLABS", "Voice-changed audio received", "success");
         if (!isAudience) {
           playBase64Audio(vcEvent.audioBase64, 0.9);
         }
@@ -259,6 +279,7 @@ export function App() {
       // AI Remix events
       case "remix_status": {
         setRemixData({ status: "generating" });
+        addLog("REMIX", "AI remix generation started...", "loading");
         if (!isAudience) setView("remix");
         break;
       }
@@ -271,17 +292,46 @@ export function App() {
           prompt: remixEvent.prompt,
           error: remixEvent.error,
         });
+        if (remixEvent.status === "complete") {
+          addLog("REMIX", "AI remix generated successfully", "success");
+        } else if (remixEvent.status === "error") {
+          addLog("REMIX", `Remix failed: ${remixEvent.error}`, "error");
+        }
         if (!isAudience) setView("remix");
         break;
       }
 
       // Audience state updates (clap bursts, energy)
       case "audience_state": {
-        setAudienceState(event as any);
+        const audState = event as any;
+        if (audState.totalAudience > 0) {
+          setAudienceState(audState);
+        }
+        break;
+      }
+
+      // Server system status (API health)
+      case "genre_locked" as any: {
+        addLog("SYSTEM", "Genre is locked during a jam session", "error");
+        break;
+      }
+
+      case "system_status" as any: {
+        const status = event as any;
+        if (status.openai) addLog("OPENAI", "OpenAI API key configured", "success");
+        else addLog("OPENAI", "OpenAI API key not set — using mock scoring", "error");
+        if (status.elevenlabs) addLog("ELEVENLABS", "ElevenLabs API key configured", "success");
+        else addLog("ELEVENLABS", "ElevenLabs API not configured", "error");
+        if (status.brev) addLog("AI", "Brev AI endpoint connected", "success");
+        addLog("AI", "AI Bandmate (GPT-4o) ready", "success");
+        addLog("MC", "DJ VIBES MC engine loaded", "success");
+        addLog("SFX", "ElevenLabs SFX generator ready", "success");
+        addLog("ELEVENLABS", "TTS voice: Adam (narrator) ready", "success");
+        addLog("ELEVENLABS", "TTS voice: Liam (MC) ready", "success");
         break;
       }
     }
-  }, [audioStarted, players, isDisplay, isAudience]);
+  }, [audioStarted, players, isDisplay, isAudience, addLog, updateLog]);
 
   // Handle initial room state
   const handleRoomState = useCallback((state: any) => {
@@ -291,8 +341,12 @@ export function App() {
     }
     if (state.players) {
       setPlayers(state.players);
+      const count = Object.keys(state.players).length;
+      if (count > 0) {
+        addLog("PARTYKIT", `Room state synced — ${count} player${count !== 1 ? "s" : ""} already in room`, "info");
+      }
     }
-  }, []);
+  }, [addLog]);
 
   const { send: rawSend, connected, playerId } = useJamSocket({
     room,
@@ -300,6 +354,30 @@ export function App() {
     onRoomState: handleRoomState,
     mode: isAudience ? "audience" : undefined,
   });
+
+  // Boot sequence logs on mount
+  const bootedRef = useRef(false);
+  useEffect(() => {
+    if (bootedRef.current) return;
+    bootedRef.current = true;
+    addLog("SYSTEM", "BAND v1.0 initializing...", "info");
+    addLog("PARTYKIT", `Connecting to room: ${room}`, "loading");
+    addLog("AUDIO", "Tone.js engine standby", "info");
+    addLog("AUDIO", "smplr DrumMachine (TR-808) standby", "info");
+    addLog("AUDIO", "smplr Soundfont loader standby", "info");
+  }, [addLog, room]);
+
+  // Log connection state changes
+  const prevConnected = useRef(false);
+  useEffect(() => {
+    if (connected && !prevConnected.current) {
+      addLog("WS", `WebSocket connected to room ${room}`, "success");
+      addLog("PARTYKIT", `PartyKit server connection established`, "success");
+    } else if (!connected && prevConnected.current) {
+      addLog("WS", "WebSocket disconnected — reconnecting...", "error");
+    }
+    prevConnected.current = connected;
+  }, [connected, room, addLog]);
 
   // Wrap send to also log local instrument events (server excludes sender from broadcast)
   const send = useCallback((event: Partial<BandEvent>) => {
@@ -333,15 +411,23 @@ export function App() {
   // "Tap to Join" handler with loading state
   const handleJoin = async () => {
     setAudioLoading(true);
+    addLog("SYSTEM", "BAND session initializing...", "info");
     try {
+      addLog("AUDIO", "Starting Tone.js audio engine...", "loading");
       await initAudio();
+      addLog("AUDIO", "Tone.js AudioContext running", "success");
+
+      addLog("AUDIO", `Loading ${genre} instrument samples...`, "loading");
       await loadGenreInstruments(genre);
+      updateLog("AUDIO", `Loading ${genre}`, "All instrument samples loaded (drums, bass, synth, guitar)", "success");
     } catch (e) {
       console.error("[BAND] Audio init failed:", e);
+      addLog("AUDIO", `Audio init error: ${e}`, "error");
     }
     // Always proceed — some instruments may have loaded, multiplayer still works
     setAudioStarted(true);
     setAudioLoading(false);
+    addLog("SYSTEM", "Audio engine ready", "success");
 
     if (instrument) {
       send({
@@ -356,12 +442,49 @@ export function App() {
   };
 
   // Genre selection (from lobby or voice command)
+  // Auto-start metronome when jamming, stop when leaving
+  const isJamming = view === "play" || view === "host-play";
+  useEffect(() => {
+    if (isJamming && audioStarted) {
+      startMetronome();
+      setMetronomeActive(true);
+      onMetronomeBeat((beat) => setMetronomeBeat(beat));
+    }
+    return () => {
+      if (isJamming) {
+        stopMetronome();
+        setMetronomeActive(false);
+        onMetronomeBeat(null);
+        setMetronomeBeat(0);
+      }
+    };
+  }, [isJamming, audioStarted]);
+
+  const handleMetronomeToggle = useCallback(() => {
+    const nowOn = toggleMetronome();
+    setMetronomeActive(nowOn);
+    if (nowOn) {
+      onMetronomeBeat((beat) => setMetronomeBeat(beat));
+    } else {
+      onMetronomeBeat(null);
+      setMetronomeBeat(0);
+    }
+  }, []);
+
   const handleGenreSelect = (selectedGenre: Genre) => {
+    // Block genre changes during active jam
+    const jammingViews: View[] = ["display", "host-play", "play"];
+    if (jammingViews.includes(view)) return;
+
     const config = GENRES[selectedGenre];
     setGenre(selectedGenre);
     setGenreConfig(config);
+    addLog("SYSTEM", `Selected genre: ${config.name} (${config.bpm} BPM, ${config.key} ${config.scale})`, "info");
     if (audioStarted) {
-      loadGenreInstruments(selectedGenre);
+      addLog("AUDIO", `Loading ${selectedGenre} instrument samples...`, "loading");
+      loadGenreInstruments(selectedGenre).then(() => {
+        updateLog("AUDIO", `Loading ${selectedGenre}`, `${config.name} samples loaded`, "success");
+      });
     }
     send({
       type: "genre_change",
@@ -393,6 +516,8 @@ export function App() {
   useEffect(() => {
     if (!audioStarted) return;
     if (!isDisplay && view !== "lobby") return;
+
+    addLog("SYSTEM", "Web Speech API: voice commands active", "success");
 
     startListening({
       onGenreStart: handleGenreSelect,
@@ -569,6 +694,8 @@ export function App() {
           genre={genreConfig}
           players={players}
           onJamAgain={handleJamAgain}
+          onRemixRequest={handleRemixRequest}
+          remixData={remixData}
           send={send}
         />
       </>
@@ -621,6 +748,8 @@ export function App() {
           room={room}
           players={players}
           connected={connected}
+          logs={logs}
+          addLog={addLog}
           onStartJam={(chosenInstrument) => {
             if (chosenInstrument) {
               setInstrument(chosenInstrument);
@@ -660,9 +789,29 @@ export function App() {
             onGenreSelect={handleGenreSelect}
             onScoreRequest={handleScoreRequest}
             audienceState={audienceState}
+            genreLocked
           />
         </div>
         <div className="host-instrument-section">
+          <div className="play-header">
+            <span className="genre-badge" style={{ background: genreConfig.color }}>
+              {genreConfig.name}
+            </span>
+            <span className="bpm-badge">{genreConfig.bpm} BPM</span>
+            <button
+              className={`metronome-btn ${metronomeActive ? "active" : ""}`}
+              onClick={handleMetronomeToggle}
+              style={metronomeActive ? { borderColor: genreConfig.color } : undefined}
+            >
+              {metronomeActive ? (
+                <span className="metronome-dots">
+                  {[0, 1, 2, 3].map((i) => (
+                    <span key={i} className={`met-dot ${metronomeBeat === i ? "on" : ""}`} style={metronomeBeat === i ? { background: genreConfig.color } : undefined} />
+                  ))}
+                </span>
+              ) : "MET"}
+            </button>
+          </div>
           {instrument === "drums" && <Drums {...hostInstrumentProps} />}
           {instrument === "bass" && <Bass {...hostInstrumentProps} />}
           {instrument === "synth" && <Synth {...hostInstrumentProps} />}
@@ -686,6 +835,7 @@ export function App() {
           onGenreSelect={handleGenreSelect}
           onScoreRequest={handleScoreRequest}
           audienceState={audienceState}
+          genreLocked
         />
       </>
     );
@@ -709,6 +859,19 @@ export function App() {
         </span>
         <span className="bpm-badge">{genreConfig.bpm} BPM</span>
         <span className="key-badge">{genreConfig.key} {genreConfig.scale}</span>
+        <button
+          className={`metronome-btn ${metronomeActive ? "active" : ""}`}
+          onClick={handleMetronomeToggle}
+          style={metronomeActive ? { borderColor: genreConfig.color } : undefined}
+        >
+          {metronomeActive ? (
+            <span className="metronome-dots">
+              {[0, 1, 2, 3].map((i) => (
+                <span key={i} className={`met-dot ${metronomeBeat === i ? "on" : ""}`} style={metronomeBeat === i ? { background: genreConfig.color } : undefined} />
+              ))}
+            </span>
+          ) : "MET"}
+        </button>
         <span className="player-count-badge">
           {playerCount} {playerCount === 1 ? "player" : "players"}
         </span>

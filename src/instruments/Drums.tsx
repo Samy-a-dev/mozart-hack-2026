@@ -8,12 +8,7 @@ interface DrumProps {
   playerId: string;
 }
 
-const PADS = [
-  { name: "kick", label: "KICK", color: "#F09595" },
-  { name: "snare", label: "SNARE", color: "#FAC775" },
-  { name: "hihat", label: "HI-HAT", color: "#B5D4F4" },
-  { name: "clap", label: "CLAP", color: "#C0DD97" },
-];
+// Pads now come from genre.drumPads — no hardcoded list
 
 export function Drums({ genre, send, playerId }: DrumProps) {
   const holdTimers = useRef<Record<string, ReturnType<typeof setInterval>>>({});
@@ -70,7 +65,7 @@ export function Drums({ genre, send, playerId }: DrumProps) {
 
   return (
     <div className="drums-grid">
-      {PADS.map((pad) => (
+      {genre.drumPads.map((pad) => (
         <button
           key={pad.name}
           className="drum-pad"

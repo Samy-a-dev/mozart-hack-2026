@@ -16,11 +16,40 @@ let guitarInstrument: Soundfont | null = null;
 let reverb: Tone.Reverb | null = null;
 let compressor: Tone.Compressor | null = null;
 
+// Genre-specific drum effects (Web Audio nodes)
+let drumGainNode: GainNode | null = null;
+let drumFilterNode: BiquadFilterNode | null = null;
+
 // Loading state
 let isLoaded = false;
 let currentGenre: Genre = "jazz";
 
-// Drum name mapping for smplr DrumMachine (TR-808 uses "hihat-close" / "hihat-open")
+// Metronome state
+let metronomeInterval: ReturnType<typeof setInterval> | null = null;
+let metronomeOn = false;
+let metronomeBeat = 0;
+let metronomeVolume = 0.5;
+let metronomeBeatCallback: ((beat: number) => void) | null = null;
+
+// Which drum machine kit to use per genre
+const GENRE_DRUM_KIT: Record<Genre, string> = {
+  jazz: "Roland CR-8000",   // Lighter, more acoustic-feeling
+  funk: "TR-808",           // Classic funk drum machine
+  lofi: "Casio-RZ1",       // Lo-fi, crunchy character
+  edm: "TR-808",            // Punchy electronic
+  afrobeats: "LM-2",       // Linn LM-2, warm and punchy
+};
+
+// Genre-specific drum effect settings
+const GENRE_DRUM_FX: Record<Genre, { filterFreq: number; filterQ: number; gain: number }> = {
+  jazz: { filterFreq: 3000, filterQ: 0.5, gain: 0.7 },       // Dark, soft
+  funk: { filterFreq: 8000, filterQ: 1.0, gain: 1.0 },       // Bright, punchy
+  lofi: { filterFreq: 2000, filterQ: 0.7, gain: 0.8 },       // Muffled, warm
+  edm: { filterFreq: 12000, filterQ: 0.5, gain: 1.2 },       // Wide open, loud
+  afrobeats: { filterFreq: 6000, filterQ: 0.8, gain: 0.9 },  // Warm but present
+};
+
+// Drum name mapping — maps pad names to actual sample group names in each kit
 const DRUM_MAP: Record<string, string> = {
   kick: "kick",
   snare: "snare",
@@ -51,6 +80,15 @@ export async function initAudio(): Promise<void> {
   // Set up master effects
   reverb = new Tone.Reverb({ decay: 2, wet: 0.2 }).toDestination();
   compressor = new Tone.Compressor({ threshold: -12, ratio: 4 }).connect(reverb);
+
+  // Set up drum effect chain: DrumMachine -> filter -> gain -> destination
+  drumFilterNode = audioContext.createBiquadFilter();
+  drumFilterNode.type = "lowpass";
+  drumFilterNode.frequency.value = 8000;
+  drumGainNode = audioContext.createGain();
+  drumGainNode.gain.value = 1.0;
+  drumFilterNode.connect(drumGainNode);
+  drumGainNode.connect(audioContext.destination);
 }
 
 export async function loadGenreInstruments(genre: Genre): Promise<void> {
@@ -64,6 +102,9 @@ export async function loadGenreInstruments(genre: Genre): Promise<void> {
   // Set BPM
   Tone.getTransport().bpm.value = config.bpm;
 
+  // Restart metronome at new BPM if running
+  syncMetronomeToGenre();
+
   // Dispose old instruments before creating new ones
   if (drumMachine) { try { drumMachine.disconnect(); } catch {} drumMachine = null; }
   if (bassInstrument) { try { bassInstrument.disconnect(); } catch {} bassInstrument = null; }
@@ -75,9 +116,24 @@ export async function loadGenreInstruments(genre: Genre): Promise<void> {
   // Load instruments in parallel, each with its own try/catch so one failure doesn't block others
   const loadDrums = async () => {
     try {
-      drumMachine = new DrumMachine(audioContext!, { instrument: "TR-808" });
+      const kitName = GENRE_DRUM_KIT[genre];
+      drumMachine = new DrumMachine(audioContext!, {
+        instrument: kitName,
+        destination: drumFilterNode || undefined,
+      });
       await drumMachine.load;
-      console.log("[BAND] Drums loaded OK");
+
+      // Apply genre-specific drum effects
+      const fx = GENRE_DRUM_FX[genre];
+      if (drumFilterNode) {
+        drumFilterNode.frequency.value = fx.filterFreq;
+        drumFilterNode.Q.value = fx.filterQ;
+      }
+      if (drumGainNode) {
+        drumGainNode.gain.value = fx.gain;
+      }
+
+      console.log("[BAND] Drums loaded OK:", kitName);
     } catch (e) {
       console.error("[BAND] Drum machine failed to load:", e);
       drumMachine = null;
@@ -99,23 +155,11 @@ export async function loadGenreInstruments(genre: Genre): Promise<void> {
 
   const loadSynth = async () => {
     try {
-      const synthName = config.synthSound === "piano"
-        ? "acoustic_grand_piano"
-        : config.synthSound === "pad"
-        ? "pad_2_warm"
-        : config.synthSound === "clavinet"
-        ? "clavinet"
-        : config.synthSound === "marimba"
-        ? "marimba"
-        : config.synthSound === "supersaw"
-        ? "lead_2_sawtooth"
-        : "acoustic_grand_piano";
-
       synthInstrument = new Soundfont(audioContext!, {
-        instrument: synthName as any,
+        instrument: config.synthSound as any,
       });
       await synthInstrument.load;
-      console.log("[BAND] Synth loaded OK:", synthName);
+      console.log("[BAND] Synth loaded OK:", config.synthSound);
     } catch (e) {
       console.error("[BAND] Synth instrument failed to load:", e);
       synthInstrument = null;
@@ -167,8 +211,40 @@ export function playDrum(name: string, velocity: number = 100): void {
   }
   ensureAudioResumed();
   const normalizedVelocity = Math.min(127, Math.max(0, velocity));
+
+  // Try the standard mapping first, then fall back to finding a matching sample
   const mappedName = DRUM_MAP[name] || name;
-  drumMachine.start({ note: mappedName, velocity: normalizedVelocity });
+  const availableSamples = drumMachine.getGroupNames();
+
+  let sampleToPlay = mappedName;
+  if (!availableSamples.includes(mappedName)) {
+    // Try to find a close match in the available samples
+    const lowerName = name.toLowerCase();
+    const match = availableSamples.find((s) => s.toLowerCase().includes(lowerName));
+    if (match) {
+      sampleToPlay = match;
+    } else {
+      // Fallback mapping: try common alternatives
+      const fallbacks: Record<string, string[]> = {
+        kick: ["bass", "bd"],
+        snare: ["sd", "rim"],
+        "hihat-close": ["hihat", "hat", "hh", "ch"],
+        clap: ["cp", "handclap", "snap"],
+      };
+      const alts = fallbacks[mappedName] || [];
+      const altMatch = alts.find((alt) =>
+        availableSamples.find((s) => s.toLowerCase().includes(alt))
+      );
+      if (altMatch) {
+        sampleToPlay = availableSamples.find((s) => s.toLowerCase().includes(altMatch))!;
+      } else if (availableSamples.length > 0) {
+        // Last resort: use first available sample
+        sampleToPlay = availableSamples[0];
+      }
+    }
+  }
+
+  drumMachine.start({ note: sampleToPlay, velocity: normalizedVelocity });
 }
 
 export function playBass(note: number, velocity: number = 100): void {
@@ -299,5 +375,101 @@ export function stopAllNotes(): void {
   }
   if (guitarInstrument) {
     try { (guitarInstrument as any).stop(); } catch {}
+  }
+}
+
+// ============ METRONOME ============
+
+function playClick(accent: boolean): void {
+  if (!audioContext) return;
+  ensureAudioResumed();
+
+  const now = audioContext.currentTime;
+  const osc = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+
+  // Accent beat 1: higher pitch, louder — use triangle wave for a woodblock-like tick
+  osc.frequency.value = accent ? 1500 : 1000;
+  osc.type = "triangle";
+
+  const vol = accent ? metronomeVolume : metronomeVolume * 0.5;
+  gain.gain.setValueAtTime(vol, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+
+  osc.connect(gain);
+  gain.connect(audioContext.destination);
+
+  osc.start(now);
+  osc.stop(now + 0.08);
+}
+
+function startMetronomeLoop(): void {
+  stopMetronomeLoop();
+  const config = GENRES[currentGenre];
+  const intervalMs = 60000 / config.bpm;
+  metronomeBeat = 0;
+
+  // Play first click immediately
+  playClick(true);
+  metronomeBeatCallback?.(0);
+
+  metronomeInterval = setInterval(() => {
+    metronomeBeat = (metronomeBeat + 1) % 4;
+    playClick(metronomeBeat === 0);
+    metronomeBeatCallback?.(metronomeBeat);
+  }, intervalMs);
+}
+
+function stopMetronomeLoop(): void {
+  if (metronomeInterval !== null) {
+    clearInterval(metronomeInterval);
+    metronomeInterval = null;
+  }
+  metronomeBeat = 0;
+}
+
+export function startMetronome(): void {
+  if (!metronomeOn) {
+    metronomeOn = true;
+    startMetronomeLoop();
+  }
+}
+
+export function stopMetronome(): void {
+  if (metronomeOn) {
+    metronomeOn = false;
+    stopMetronomeLoop();
+  }
+}
+
+export function toggleMetronome(): boolean {
+  if (metronomeOn) {
+    stopMetronome();
+  } else {
+    startMetronome();
+  }
+  return metronomeOn;
+}
+
+export function isMetronomeOn(): boolean {
+  return metronomeOn;
+}
+
+export function getMetronomeBeat(): number {
+  return metronomeBeat;
+}
+
+export function setMetronomeVolume(vol: number): void {
+  metronomeVolume = Math.max(0, Math.min(1, vol));
+}
+
+export function onMetronomeBeat(cb: ((beat: number) => void) | null): void {
+  metronomeBeatCallback = cb;
+}
+
+// Restart metronome at new BPM when genre changes (if it's running)
+export function syncMetronomeToGenre(): void {
+  if (metronomeOn) {
+    startMetronomeLoop();
   }
 }
