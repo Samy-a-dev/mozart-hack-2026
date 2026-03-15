@@ -1,10 +1,10 @@
 {
   "$schema": "https://www.partykit.io/schema.json",
-  "name": "partykit",
+  "name": "band",
   "main": "src/server.ts",
   "compatibilityDate": "2026-03-14",
   "serve": {
     "path": "public",
-    "build": "src/client.ts"
+    "build": "src/client.tsx"
   }
 }
