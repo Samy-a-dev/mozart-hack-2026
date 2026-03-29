@@ -3,6 +3,6 @@ uvicorn==0.30.0
 openai>=1.60.0
 elevenlabs>=2.30.0
 python-dotenv==1.0.1
-python-multipart==0.0.9
+python-multipart==0.0.22
 basic-pitch>=0.4.0
 numpy==1.26.4
